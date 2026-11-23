@@ -2,12 +2,19 @@ package br.pucrs.pulsepass.iam.api;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import br.pucrs.pulsepass.iam.application.AuditActions;
+import br.pucrs.pulsepass.iam.application.AuditEvent;
+import br.pucrs.pulsepass.iam.application.AuditTrail;
 import br.pucrs.pulsepass.iam.application.IamException;
+import br.pucrs.pulsepass.iam.application.SessionAudit;
 import br.pucrs.pulsepass.iam.infrastructure.clients.OidcClient;
 import br.pucrs.pulsepass.iam.infrastructure.config.IamProperties;
 import br.pucrs.pulsepass.iam.infrastructure.persistence.SessionStore;
 import br.pucrs.pulsepass.iam.infrastructure.security.TokenCipher;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -148,7 +155,8 @@ class SessionSecurityTest {
             config,
             store,
             new br.pucrs.pulsepass.iam.application.SessionService(
-                config, store, cipher, oidc, token -> jwt));
+                config, store, cipher, oidc, token -> jwt),
+            SessionAudit.NONE);
     var request = new MockHttpServletRequest();
     request.addHeader("Origin", "http://localhost:8080");
     request.addHeader("X-CSRF-Token", "csrf");
@@ -158,7 +166,9 @@ class SessionSecurityTest {
 
   @Test
   void csrfRequiresExactOriginAndSecret() {
-    SessionController controller = new SessionController(properties(), null, null);
+    var recorded = new ArrayList<AuditEvent>();
+    SessionController controller =
+        new SessionController(properties(), null, null, new SessionAudit(trail(recorded)));
     var session =
         new SessionStore.Session(
             "access",
@@ -179,5 +189,85 @@ class SessionSecurityTest {
     request.addHeader("Origin", "http://localhost:8080");
     request.removeHeader("X-CSRF-Token");
     assertThrows(IamException.class, () -> controller.protect(request, session));
+    assertEquals(2, recorded.size());
+    assertTrue(recorded.stream().allMatch(e -> e.action().equals(AuditActions.CSRF_REJECTED)));
+    assertEquals("u", recorded.getFirst().subjectId());
+    assertFalse(recorded.getFirst().success());
+  }
+
+  static AuditTrail trail(List<AuditEvent> recorded) {
+    return new AuditTrail(null, null, null, null) {
+      @Override
+      public void record(AuditEvent event) {
+        recorded.add(event);
+      }
+    };
+  }
+
+  static SessionStore loginStore(long... attempts) {
+    var calls = new AtomicInteger();
+    return new SessionStore(null, null) {
+      @Override
+      public long loginAttempts(String ip) {
+        return attempts[Math.min(calls.getAndIncrement(), attempts.length - 1)];
+      }
+
+      @Override
+      public void saveLogin(String state, Login login) {
+        assertEquals("/pedidos", login.returnTo());
+      }
+    };
+  }
+
+  @Test
+  void registrationUsesTheProviderHostedFormWithTheSamePkceProtection() throws Exception {
+    var controller =
+        new SessionController(properties(), loginStore(1), null, SessionAudit.NONE);
+    var register = new MockHttpServletResponse();
+    controller.register("/pedidos", new MockHttpServletRequest(), register);
+    var registration = register.getRedirectedUrl();
+    assertTrue(registration.startsWith("http://localhost:8081/realms/pulsepass/protocol/openid-connect/auth?"));
+    assertTrue(registration.contains("prompt=create"));
+    assertTrue(registration.contains("code_challenge_method=S256"));
+    assertTrue(registration.contains("redirect_uri=http://localhost:8080/api/iam/callback"));
+    var login = new MockHttpServletResponse();
+    controller.login("/pedidos", new MockHttpServletRequest(), login);
+    assertFalse(login.getRedirectedUrl().contains("prompt="));
+  }
+
+  @Test
+  void rateLimitedLoginIsDeniedAndAuditedOncePerWindow() {
+    var recorded = new ArrayList<AuditEvent>();
+    var controller =
+        new SessionController(
+            properties(),
+            loginStore(SessionStore.LOGIN_LIMIT + 1, SessionStore.LOGIN_LIMIT + 2),
+            null,
+            new SessionAudit(trail(recorded)));
+    for (int i = 0; i < 2; i++)
+      assertEquals(
+          429,
+          assertThrows(
+                  IamException.class,
+                  () ->
+                      controller.login(
+                          "/pedidos", new MockHttpServletRequest(), new MockHttpServletResponse()))
+              .status());
+    assertEquals(1, recorded.size());
+    assertEquals(AuditActions.LOGIN_RATE_LIMITED, recorded.getFirst().action());
+    assertEquals("127.0.0.1", recorded.getFirst().ipAddress());
+  }
+
+  @Test
+  void storedSessionKeepsUsernameAndStillReadsSessionsWrittenBeforeIt() throws Exception {
+    var json = JsonMapper.builder().addModule(new JavaTimeModule()).build();
+    var user = new SessionStore.User("sub", "Cliente Demo", List.of("Cliente"), "cliente1");
+    assertEquals(user, json.readValue(json.writeValueAsString(user), SessionStore.User.class));
+    var previous =
+        json.readValue(
+            "{\"sub\":\"sub\",\"name\":\"Cliente\",\"roles\":[\"Cliente\"]}",
+            SessionStore.User.class);
+    assertEquals("sub", previous.sub());
+    assertNull(previous.username());
   }
 }

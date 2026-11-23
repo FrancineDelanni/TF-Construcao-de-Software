@@ -3,11 +3,14 @@ package br.pucrs.pulsepass.iam.api;
 import static br.pucrs.pulsepass.iam.infrastructure.security.OidcSupport.*;
 
 import br.pucrs.pulsepass.iam.application.IamException;
+import br.pucrs.pulsepass.iam.application.Origin;
+import br.pucrs.pulsepass.iam.application.SessionAudit;
 import br.pucrs.pulsepass.iam.application.SessionService;
 import br.pucrs.pulsepass.iam.infrastructure.config.IamProperties;
 import br.pucrs.pulsepass.iam.infrastructure.persistence.SessionStore;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
@@ -23,11 +26,14 @@ public class SessionController {
   private final IamProperties config;
   private final SessionStore store;
   private final SessionService sessions;
+  private final SessionAudit audit;
 
-  public SessionController(IamProperties config, SessionStore store, SessionService sessions) {
+  public SessionController(
+      IamProperties config, SessionStore store, SessionService sessions, SessionAudit audit) {
     this.config = config;
     this.store = store;
     this.sessions = sessions;
+    this.audit = audit;
   }
 
   @GetMapping("/login")
@@ -35,15 +41,36 @@ public class SessionController {
       @RequestParam(defaultValue = "/") String returnTo,
       HttpServletRequest request,
       HttpServletResponse response)
-      throws Exception {
+      throws IOException {
+    begin(returnTo, false, request, response);
+  }
+
+  /** US-01: self-service registration hosted by Keycloak; new accounts receive the Cliente role. */
+  @GetMapping("/register")
+  public void register(
+      @RequestParam(defaultValue = "/") String returnTo,
+      HttpServletRequest request,
+      HttpServletResponse response)
+      throws IOException {
+    begin(returnTo, true, request, response);
+  }
+
+  private void begin(
+      String returnTo, boolean registration, HttpServletRequest request, HttpServletResponse response)
+      throws IOException {
     noCache(response);
-    if (!store.permitLogin(request.getRemoteAddr()))
+    Origin origin = Requests.origin(request);
+    long attempts = store.loginAttempts(request.getRemoteAddr());
+    if (attempts > SessionStore.LOGIN_LIMIT) {
+      // One record per window: the attempts that follow are denied without flooding the trail.
+      if (attempts == SessionStore.LOGIN_LIMIT + 1) audit.rateLimited(origin);
       throw new IamException(429, "Muitas tentativas. Aguarde cinco minutos.");
+    }
     String state = random(), verifier = random(), nonce = random(), browserSecret = random();
     store.saveLogin(
         state, new SessionStore.Login(verifier, nonce, browserSecret, safeReturnTo(returnTo)));
     cookie(response, LOGIN, browserSecret, Duration.ofMinutes(5));
-    String url =
+    var url =
         UriComponentsBuilder.fromUriString(config.issuer() + "/protocol/openid-connect/auth")
             .queryParam("client_id", config.clientId())
             .queryParam("redirect_uri", config.callback())
@@ -52,26 +79,30 @@ public class SessionController {
             .queryParam("state", state)
             .queryParam("nonce", nonce)
             .queryParam("code_challenge", challenge(verifier))
-            .queryParam("code_challenge_method", "S256")
-            .build()
-            .encode()
-            .toUriString();
-    response.sendRedirect(url);
+            .queryParam("code_challenge_method", "S256");
+    if (registration) url.queryParam("prompt", "create");
+    response.sendRedirect(url.build().encode().toUriString());
   }
 
   @GetMapping("/callback")
   public void callback(
       @RequestParam(required = false) String code,
       @RequestParam(required = false) String state,
+      @RequestParam(required = false) String error,
       @CookieValue(name = LOGIN, required = false) String browserSecret,
       @CookieValue(name = SESSION, required = false) String oldSession,
+      HttpServletRequest request,
       HttpServletResponse response)
-      throws Exception {
+      throws IOException {
     noCache(response);
     cookie(response, LOGIN, "", Duration.ZERO);
+    Origin origin = Requests.origin(request);
     SessionStore.Login login =
         state == null || state.length() > 128 ? null : store.consumeLogin(state);
     if (login == null || !equal(login.browserSecret(), browserSecret) || code == null) {
+      String stage = login == null ? "state" : code == null ? "provider" : "browser-binding";
+      if (store.auditBudget("callback", request.getRemoteAddr()))
+        audit.rejected(stage, error, origin);
       response.sendRedirect(config.publicUrl() + "/?login=failed");
       return;
     }
@@ -83,10 +114,13 @@ public class SessionController {
       store.delete(oldSession);
       store.save(id, session);
       cookie(response, SESSION, id, Duration.between(Instant.now(), session.sessionExpiresAt()));
+      audit.started(session.user(), origin);
       response.sendRedirect(config.publicUrl() + login.returnTo());
-    } catch (Exception error) {
+    } catch (Exception failure) {
       org.slf4j.LoggerFactory.getLogger(SessionController.class)
-          .warn("Callback OIDC recusado na etapa {} ({})", stage, error.getClass().getSimpleName());
+          .warn(
+              "Callback OIDC recusado na etapa {} ({})", stage, failure.getClass().getSimpleName());
+      audit.rejected(stage, null, origin);
       response.sendRedirect(config.publicUrl() + "/?login=failed");
     }
   }
@@ -106,14 +140,19 @@ public class SessionController {
       HttpServletRequest request,
       HttpServletResponse response) {
     noCache(response);
-    protect(request, sessions.require(id));
+    SessionStore.Session current = sessions.require(id);
+    protect(request, current);
     try {
       SessionStore.Session updated = sessions.refresh(id);
       cookie(response, SESSION, id, Duration.between(Instant.now(), updated.sessionExpiresAt()));
+      audit.refreshed(updated.user(), Requests.origin(request));
       return view(updated);
-    } catch (IamException error) {
-      if (error.status() == 401) cookie(response, SESSION, "", Duration.ZERO);
-      throw error;
+    } catch (IamException failure) {
+      if (failure.status() == 401) {
+        cookie(response, SESSION, "", Duration.ZERO);
+        audit.refreshFailed(current.user(), failure.getMessage(), Requests.origin(request));
+      }
+      throw failure;
     }
   }
 
@@ -128,13 +167,16 @@ public class SessionController {
     store.delete(id);
     cookie(response, SESSION, "", Duration.ZERO);
     sessions.logout(session);
+    audit.ended(session.user(), Requests.origin(request));
     return Map.of("authenticated", false);
   }
 
   void protect(HttpServletRequest request, SessionStore.Session session) {
     if (!config.publicUrl().equals(request.getHeader("Origin"))
-        || !equal(session.csrfToken(), request.getHeader("X-CSRF-Token")))
+        || !equal(session.csrfToken(), request.getHeader("X-CSRF-Token"))) {
+      audit.csrfRejected(session.user(), Requests.origin(request));
       throw new IamException(403, "Origem ou proteção CSRF inválida.");
+    }
   }
 
   private Object view(SessionStore.Session session) {
