@@ -23,6 +23,7 @@ services:
       ORDERS_DB_PASSWORD: ${ORDERS_DB_PASSWORD:-local-orders}
       DELIVERY_DB_PASSWORD: ${DELIVERY_DB_PASSWORD:-local-delivery}
       GATEWAY_DB_PASSWORD: ${GATEWAY_DB_PASSWORD:-local-gateway}
+      IAM_DB_PASSWORD: ${IAM_DB_PASSWORD:-local-iam}
       KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-local-keycloak}
     volumes:
       - postgres-data:/var/lib/postgresql/data
@@ -184,10 +185,19 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       SESSION_ENCRYPTION_KEY: ${SESSION_ENCRYPTION_KEY:-bG9jYWwtZGVtby1rZXktMzJieXRlcy0wMTIzNDU2Nzg=}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DB_URL: jdbc:postgresql://postgres:5432/iam_db
+      DB_USER: iam
+      DB_PASSWORD: ${IAM_DB_PASSWORD:-local-iam}
+      IAM_CLIENT_ID: iam-service
+      IAM_CLIENT_SECRET: ${IAM_CLIENT_SECRET:-local-iam-secret}
+      AUDIT_SIGNING_KEY: ${AUDIT_SIGNING_KEY:-bG9jYWwtYXVkaXQta2V5LTMyYnl0ZXMtMDEyMzQ1Njc=}
     ports: ["127.0.0.1:8086:8080"]
     depends_on:
+      postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
       keycloak: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
   frontend:
     build: {context: ./frontend}
     ports: ["127.0.0.1:8080:8080"]
