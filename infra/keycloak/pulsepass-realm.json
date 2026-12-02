@@ -2,7 +2,7 @@
   "realm": "pulsepass",
   "enabled": true,
   "displayName": "PulsePass • Demonstração",
-  "registrationAllowed": false,
+  "registrationAllowed": true,
   "resetPasswordAllowed": false,
   "rememberMe": false,
   "accessTokenLifespan": 300,
@@ -29,6 +29,18 @@
       }
     ]
   },
+    "groups": [
+    {
+      "name": "clientes",
+      "path": "/clientes",
+      "realmRoles": [
+        "Cliente"
+      ]
+    }
+  ],
+  "defaultGroups": [
+    "/clientes"
+  ],
   "clients": [
     {
       "clientId": "pulsepass-web",

@@ -29,6 +29,7 @@ from smoke import BASE, LoginForm, LoopbackCookiePolicy  # noqa: E402  (reaprove
 
 KEYCLOAK = os.environ.get('PULSEPASS_KEYCLOAK', 'http://localhost:8081').rstrip('/')
 PASSWORD = 'PulsePass123!'
+LOGIN_TIMEOUT = 90
 RESULTS = []
 # Só conta registros de auditoria criados por esta execução (não confunde com rodadas anteriores).
 STARTED = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=30)).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -90,13 +91,24 @@ class Account:
         self.issued = 0.0
 
     def login(self, password=PASSWORD):
-        page = self.http.open(BASE + '/api/iam/login', timeout=20).read().decode()
+        # O Keycloak em modo dev é lento nos primeiros logins (JVM fria): timeout largo e uma nova tentativa.
+        for attempt in (1, 2):
+            try:
+                return self._login_once(password)
+            except OSError:  # TimeoutError, URLError...
+                if attempt == 2:
+                    raise
+                self.jar.clear()
+                time.sleep(2)
+
+    def _login_once(self, password):
+        page = self.http.open(BASE + '/api/iam/login', timeout=LOGIN_TIMEOUT).read().decode()
         form = LoginForm(); form.feed(page)
         if not form.action:
             return False
         form.values.update(username=self.username, password=password, credentialId='')
         post = urllib.request.Request(form.action, data=urllib.parse.urlencode(form.values).encode())
-        self.http.open(post, timeout=20).read()
+        self.http.open(post, timeout=LOGIN_TIMEOUT).read()
         return self._adopt(self.call('GET', '/api/iam/session', auth=False)[1])
 
     def _adopt(self, session):
@@ -330,7 +342,7 @@ def main():
         assert query.get('code_challenge_method') == ['S256'], 'PKCE S256 ausente'
         browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(
             http.cookiejar.CookieJar(policy=LoopbackCookiePolicy())))
-        page = browser.open(location, timeout=20).read().decode('utf-8', 'replace')
+        page = browser.open(location, timeout=LOGIN_TIMEOUT).read().decode('utf-8', 'replace')
         assert 'kc-register-form' in page, (
             'o Keycloak não exibiu o formulário de cadastro. Provável causa: '
             '"registrationAllowed": false em infra/keycloak/pulsepass-realm.json')
@@ -340,7 +352,7 @@ def main():
         def _register_full():
             username = 'smoke' + uuid.uuid4().hex[:8]
             newcomer = Account(username)
-            page = newcomer.http.open(BASE + '/api/iam/register', timeout=20).read().decode('utf-8', 'replace')
+            page = newcomer.http.open(BASE + '/api/iam/register', timeout=LOGIN_TIMEOUT).read().decode('utf-8', 'replace')
             form = RegisterForm(); form.feed(page)
             assert form.action, 'formulário de cadastro não encontrado (registrationAllowed=false?)'
             form.values.update({'username': username, 'email': username + '@pulsepass.invalid',
