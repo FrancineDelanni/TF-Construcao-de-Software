@@ -30,6 +30,7 @@ from smoke import BASE, LoginForm, LoopbackCookiePolicy  # noqa: E402  (reaprove
 KEYCLOAK = os.environ.get('PULSEPASS_KEYCLOAK', 'http://localhost:8081').rstrip('/')
 PASSWORD = 'PulsePass123!'
 LOGIN_TIMEOUT = 90
+REQUEST_TIMEOUT = 60  # máquina local com ~11 containers: chamadas de 2-3 s e picos são normais
 RESULTS = []
 # Só conta registros de auditoria criados por esta execução (não confunde com rodadas anteriores).
 STARTED = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=30)).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -139,7 +140,7 @@ class Account:
         out.update(headers or {})
         request = urllib.request.Request(BASE + path, data=data, headers=out, method=method)
         try:
-            with self.http.open(request, timeout=20) as response:
+            with self.http.open(request, timeout=REQUEST_TIMEOUT) as response:
                 code, raw = response.status, response.read()
         except urllib.error.HTTPError as error:
             code, raw = error.code, error.read()
@@ -167,7 +168,7 @@ def raw_call(method, path, token=None, body=None, headers=None):
     out.update(headers or {})
     request = urllib.request.Request(BASE + path, data=data, headers=out, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
             code, raw = response.status, response.read()
     except urllib.error.HTTPError as error:
         code, raw = error.code, error.read()
@@ -342,7 +343,12 @@ def main():
         assert query.get('code_challenge_method') == ['S256'], 'PKCE S256 ausente'
         browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(
             http.cookiejar.CookieJar(policy=LoopbackCookiePolicy())))
-        page = browser.open(location, timeout=LOGIN_TIMEOUT).read().decode('utf-8', 'replace')
+        try:
+            page = browser.open(location, timeout=LOGIN_TIMEOUT).read().decode('utf-8', 'replace')
+        except urllib.error.HTTPError as refused:
+            raise AssertionError(
+                f'o Keycloak recusou o pedido de cadastro (HTTP {refused.code}). Provável causa: '
+                '"registrationAllowed": false em infra/keycloak/pulsepass-realm.json')
         assert 'kc-register-form' in page, (
             'o Keycloak não exibiu o formulário de cadastro. Provável causa: '
             '"registrationAllowed": false em infra/keycloak/pulsepass-realm.json')
@@ -352,7 +358,10 @@ def main():
         def _register_full():
             username = 'smoke' + uuid.uuid4().hex[:8]
             newcomer = Account(username)
-            page = newcomer.http.open(BASE + '/api/iam/register', timeout=LOGIN_TIMEOUT).read().decode('utf-8', 'replace')
+            try:
+                page = newcomer.http.open(BASE + '/api/iam/register', timeout=LOGIN_TIMEOUT).read().decode('utf-8', 'replace')
+            except urllib.error.HTTPError as refused:
+                raise AssertionError(f'cadastro recusado pelo Keycloak (HTTP {refused.code}): registrationAllowed=false?')
             form = RegisterForm(); form.feed(page)
             assert form.action, 'formulário de cadastro não encontrado (registrationAllowed=false?)'
             form.values.update({'username': username, 'email': username + '@pulsepass.invalid',
@@ -363,7 +372,7 @@ def main():
             assert newcomer._adopt(newcomer.call('GET', '/api/iam/session', auth=False)[1]), \
                 'cadastro não terminou em sessão autenticada'
             assert 'Cliente' in newcomer.roles, (
-                f'conta nova veio com papéis {sorted(newcomer.roles)}; falta tornar Cliente o papel padrão no realm')
+                f'conta nova veio com papéis {sorted(newcomer.roles)}; falta o grupo padrão "clientes" (papel Cliente) no realm')
 
     # US-06 ---------------------------------------------------------------------------------
     document = valid_cpf()
