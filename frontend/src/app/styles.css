@@ -33,11 +33,14 @@ button {
   font-size: 14px;
   font-weight: 700;
   transition:
-    background 0.15s,
+    filter 0.15s,
     transform 0.15s;
 }
+button:hover:not(:disabled),
+a.button:hover {
+  filter: brightness(0.92);
+}
 button:hover:not(:disabled) {
-  background: #edf3ef;
   transform: translateY(-1px);
 }
 button:disabled {
@@ -84,10 +87,6 @@ button.primary,
   background: #bbee65;
   border-color: #bbee65;
   color: #193521;
-}
-.button:hover,
-button.primary:hover:not(:disabled) {
-  background: #a8dd52;
 }
 button.link {
   border: 0;
@@ -643,7 +642,8 @@ main {
   margin: 23px 0 8px;
   font-weight: 700;
 }
-.payment select {
+.payment select,
+.organizer-form input {
   width: 100%;
   border: 1px solid #cbd5c7;
   background: #fff;
@@ -652,6 +652,155 @@ main {
   padding: 10px 12px;
   font-size: 13px;
   color: #324c36;
+}
+.organizer-form .organizer-sector-form {
+  padding: 14px;
+  margin: 16px 0;
+  border: 1px solid #d0d9d6;
+  border-radius: 7px;
+}
+.organizer-sector-form legend {
+  padding: 0 6px;
+  font-weight: 700;
+}
+.organizer-sector-form > button {
+  margin-top: 12px;
+}
+.organizer-form {
+  margin-top: 16px;
+}
+.organizer-form fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.organizer-form input {
+  display: block;
+  margin-top: 6px;
+}
+.organizer-form label {
+  display: block;
+  margin-bottom: 14px;
+  font-weight: 600;
+}
+.organizer-table {
+  overflow-x: auto;
+}
+.organizer-table table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.organizer-table th,
+.organizer-table td {
+  padding: 12px;
+  border-bottom: 1px solid #e2e9df;
+  text-align: left;
+}
+.organizer-table td small {
+  display: block;
+  margin-top: 4px;
+}
+.organizer-table progress {
+  display: block;
+  margin-top: 6px;
+  width: 110px;
+  accent-color: #21765b;
+}
+.organizer-table input {
+  min-width: 90px;
+}
+.organizer-fields,
+.organizer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.organizer-actions,
+.organizer-preview {
+  margin-top: 16px;
+}
+.organizer-preview .seat {
+  display: inline-grid;
+  place-items: center;
+  cursor: default;
+}
+.organizer-preview .seat-group h3 {
+  text-align: center;
+}
+.organizer-preview .seats {
+  justify-content: center;
+}
+.organizer-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.organizer-filters button[aria-pressed="true"] {
+  background: #e4efe4;
+  border-color: #21765b;
+  color: #174a36;
+}
+.organizer-success {
+  background: #e4efe4;
+  color: #174a36;
+}
+.organizer-modal {
+  width: min(460px, calc(100% - 32px));
+  padding: 26px;
+  border: 1px solid #d6dfd3;
+  border-radius: 14px;
+  background: #fff;
+  color: #172a36;
+  box-shadow: 0 20px 60px #172a3633;
+}
+.organizer-modal::backdrop {
+  background: #172a3680;
+}
+.organizer-modal h2 {
+  margin: 0 0 12px;
+}
+.organizer-modal p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.organizer-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 24px;
+}
+button.organizer-confirm-delete {
+  background: #a62828;
+  border-color: #a62828;
+  color: #fff;
+}
+.organizer-saved {
+  margin-bottom: 16px;
+}
+.organizer-sector + .organizer-sector {
+  border-top: 1px solid #e2e9df;
+  margin-top: 12px;
+  padding-top: 12px;
+}
+.organizer-sector ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.organizer-sector li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.organizer-preview .organizer-duplicate {
+  background: #fce8e8;
+  border-color: #a62828;
+  color: #821b1b;
 }
 .payment > .link {
   display: block;

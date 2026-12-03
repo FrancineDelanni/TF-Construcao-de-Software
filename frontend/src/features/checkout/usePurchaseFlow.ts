@@ -5,7 +5,7 @@ import { ApiError } from "../../shared/http/client";
 import { message } from "../../shared/formatting";
 import { getEvent, listEvents } from "../events/api";
 import type { Event } from "../events/types";
-import { getReservation, reserveSeats } from "../reservations/api";
+import { cancelReservation, getReservation, reserveSeats } from "../reservations/api";
 import type { Reservation } from "../reservations/types";
 import {
   getOrder,
@@ -100,7 +100,12 @@ export function usePurchaseFlow(session: Session) {
   const refreshReservation = useCallback(async () => {
     if (order || !reservation) return;
     try {
-      setReservation(await getReservation(reservation.reservationId));
+      const updated = await getReservation(reservation.reservationId);
+      setReservation((current) =>
+        current?.reservationId === updated.reservationId && current.status === "ACTIVE"
+          ? updated
+          : current,
+      );
       setSyncError("");
     } catch (e) {
       setSyncError(message(e));
@@ -196,7 +201,7 @@ export function usePurchaseFlow(session: Session) {
       setOrder(null);
       setTickets([]);
       setView("checkout");
-      await createOrder(reserved);
+      keys.current.complete(`reserve:${event.id}:${seatIds.join(",")}`);
     });
   }
   async function pay() {
@@ -235,6 +240,10 @@ export function usePurchaseFlow(session: Session) {
   }
   async function cancel() {
     await action(async () => {
+      if (!order && reservation?.status === "ACTIVE") {
+        setReservation(await cancelReservation(reservation.reservationId));
+        return;
+      }
       if (!order) return;
       setOrder(
         await cancelOrder(order.id, keys.current.for(`cancel:${order.id}`)),

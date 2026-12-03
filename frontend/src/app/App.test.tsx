@@ -99,6 +99,9 @@ describe("real client journey controls", () => {
       screen.getByRole("button", { name: "Reservar assentos →" }),
     );
     await user.click(
+      await screen.findByRole("button", { name: "Continuar para o pedido" }),
+    );
+    await user.click(
       await screen.findByRole("button", { name: /Simular pagamento/ }),
     );
     await screen.findByText("Conexão interrompida");
@@ -133,18 +136,133 @@ describe("real client journey controls", () => {
     expect(login.getAttribute("href")).toBe("/api/iam/login");
     expect(screen.queryByRole("navigation")).toBeNull();
   });
-  it("keeps the customer journey unavailable for an organizer", async () => {
-    const fetch = vi.fn().mockResolvedValue(
-      Response.json({
-        ...session,
-        user: { ...session.user, roles: ["Organizador"] },
-      }),
-    );
+  it("shows event management for organizers without opening the customer catalog", async () => {
+    const fetch = vi.fn(async (path: string) => {
+      if (path === "/api/iam/session")
+        return Response.json({
+          ...session,
+          user: { ...session.user, roles: ["Organizador"] },
+        });
+      if (path === "/api/inventory/organizer/events") return Response.json([]);
+      throw Error(`Unexpected request ${path}`);
+    });
     vi.stubGlobal("fetch", fetch);
     render(<App />);
-    await screen.findByRole("heading", { name: "Olá, Cliente Teste." });
+    await screen.findByRole("heading", { name: "Meus eventos" });
     expect(screen.queryByRole("button", { name: "Eventos" })).toBeNull();
-    expect(fetch.mock.calls).toHaveLength(1);
+    expect(fetch.mock.calls.map(([path]) => path)).toContain("/api/inventory/organizer/events");
+  });
+  it("filters organizer events and returns to the list after editing a draft", async () => {
+    const path = "/api/inventory/organizer/events";
+    const draft = { ...event, status: "DRAFT", soldCount: 0, seatCount: 1 };
+    const published = { ...draft, id: "published", name: "Evento publicado", status: "PUBLISHED" };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+      if (url === "/api/iam/session")
+        return Response.json({ ...session, user: { ...session.user, roles: ["Organizador"] } });
+      if (url === path) return Response.json([draft, published]);
+      if (url === `${path}/${published.id}/unpublish` && options?.method === "POST")
+        return Response.json({ id: published.id, status: "DRAFT" });
+      if (url === `${path}/${draft.id}` && options?.method === "PUT")
+        return Response.json({ ...draft, name: "Rascunho atualizado" });
+      throw Error(`Unexpected request ${url}`);
+    }));
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText(published.name);
+    await user.click(screen.getByRole("button", { name: "Publicados" }));
+    expect(screen.queryByText(draft.name)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Cancelar publicação" }));
+    const modal = screen.getByRole("dialog", { name: "Cancelar publicação?" });
+    expect(modal.textContent).toContain(published.name);
+    await user.click(screen.getByRole("button", { name: "Confirmar cancelamento" }));
+    await screen.findByText("Publicação cancelada. O evento voltou para os rascunhos.");
+    expect(screen.queryByText(published.name)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Rascunhos" }));
+    expect(screen.getByText(published.name)).toBeTruthy();
+    await user.click(screen.getAllByRole("button", { name: "Editar" })[0]);
+    await user.click(screen.getByRole("button", { name: "Salvar alterações" }));
+    await screen.findByText("Alterações salvas com sucesso.");
+    expect(screen.getByRole("heading", { name: "Meus eventos" })).toBeTruthy();
+    expect(screen.getByText("Rascunho atualizado")).toBeTruthy();
+  });
+
+  it("deletes an organizer event only after confirmation", async () => {
+    const path = "/api/inventory/organizer/events";
+    const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+      if (url === "/api/iam/session")
+        return Response.json({ ...session, user: { ...session.user, roles: ["Organizador"] } });
+      if (url === path)
+        return Response.json([{ ...event, status: "DRAFT", seatCount: 0, soldCount: 0 }]);
+      if (url === `${path}/${event.id}` && options?.method === "DELETE")
+        return Response.json({ id: event.id });
+      throw Error(`Unexpected request ${url}`);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+    const remove = await screen.findByRole("button", { name: "Excluir" });
+    await user.click(remove);
+    expect(screen.getByRole("dialog", { name: "Excluir evento?" }).textContent).toContain(event.name);
+    await user.click(screen.getByRole("button", { name: "Voltar" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(fetch.mock.calls.some(([, options]) => options?.method === "DELETE")).toBe(false);
+    await user.click(remove);
+    await user.click(screen.getByRole("button", { name: "Excluir evento" }));
+    await screen.findByText(/Nenhum evento cadastrado/);
+    expect(fetch.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(1);
+  });
+
+  it("previews an organizer map and blocks duplicates against saved seats", async () => {
+    const path = "/api/inventory/organizer/events";
+    const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+      if (url === "/api/iam/session")
+        return Response.json({
+          ...session,
+          user: { ...session.user, roles: ["Organizador"] },
+        });
+      if (url === path)
+        return Response.json([{ ...event, status: "DRAFT", soldCount: 0, seatCount: 1 }]);
+      if (url === `${path}/${event.id}/map`)
+        return Response.json([{ sector: "Pista", row: "A", number: 1, priceCents: 5000, lotName: "Lote inicial" }]);
+      if (url === `${path}/${event.id}/lots` && options?.method === "POST")
+        return Response.json({ seatCount: 3 });
+      throw Error(`Unexpected request ${url}`);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Editar" }));
+    expect(screen.getByRole("heading", { name: "Editar evento" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Lotes e mapa" }));
+    await screen.findByRole("heading", { name: "Pista · Fileira A" });
+    await user.type(screen.getByLabelText("Nome do lote"), "Lote extra");
+    await user.type(screen.getByLabelText("Preço por assento (R$)"), "50");
+    await user.type(screen.getByLabelText("Nome do setor"), "Pista");
+    await user.type(screen.getByLabelText("Fileira da linha 1"), "A");
+    await user.type(screen.getByLabelText("Último assento da linha 1"), "1");
+    const save = screen.getByRole("button", { name: "Salvar lote" });
+    expect(screen.getByRole("alert").textContent).toContain("assentos repetidos");
+    expect(save.hasAttribute("disabled")).toBe(true);
+    const sector = screen.getByLabelText("Nome do setor");
+    await user.clear(sector);
+    await user.type(sector, "Balcão");
+    expect(screen.getByRole("heading", { name: "Balcão · Fileira A" })).toBeTruthy();
+    expect(save.hasAttribute("disabled")).toBe(false);
+    await user.click(screen.getByRole("button", { name: /Adicionar fileira/ }));
+    await user.type(screen.getByLabelText("Fileira da linha 2"), "B");
+    await user.type(screen.getByLabelText("Último assento da linha 2"), "2");
+    expect(screen.getByRole("heading", { name: "Balcão · Fileira B" })).toBeTruthy();
+    await user.click(save);
+    await screen.findByText("Lote salvo.");
+    const request = fetch.mock.calls.find(([url]) => url.endsWith("/lots"));
+    expect(JSON.parse(String(request?.[1]?.body))).toEqual({
+      name: "Lote extra",
+      priceCents: 5000,
+      rows: [
+        { sector: "Balcão", row: "A", firstSeat: 1, lastSeat: 1 },
+        { sector: "Balcão", row: "B", firstSeat: 1, lastSeat: 2 },
+      ],
+    });
   });
   it("opens an existing paid order and shows asynchronous ticket issuance", async () => {
     const order = {
@@ -189,6 +307,9 @@ describe("real client journey controls", () => {
     await user.click(screen.getByRole("button", { name: /assento 1, Livre/ }));
     await user.click(screen.getByRole("button", { name: /assento 2, Livre/ }));
     await user.click(reserve);
+    await screen.findByRole("heading", { name: "Revise sua reserva" });
+    expect(fetch.mock.calls.some(([path]) => path === "/api/orders")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Continuar para o pedido" }));
     await screen.findByRole("heading", { name: "Pagamento simulado" });
     const request = fetch.mock.calls.find(([path]) =>
       path.endsWith("/reservations"),

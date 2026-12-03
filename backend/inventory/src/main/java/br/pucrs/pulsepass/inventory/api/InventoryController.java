@@ -53,6 +53,12 @@ public class InventoryController {
     return inventory.get(id, jwt.getSubject());
   }
 
+  @PostMapping("/reservations/{id}/cancel")
+  @PreAuthorize("hasRole('Cliente')")
+  public ReservationSnapshot cancel(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+    return inventory.cancelUnbound(id, jwt.getSubject());
+  }
+
   @GetMapping("/internal/reservations/{id}")
   @PreAuthorize("hasRole('ServiceOrders')")
   public ReservationSnapshot internal(@PathVariable UUID id) {

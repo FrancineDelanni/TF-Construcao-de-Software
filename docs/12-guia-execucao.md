@@ -52,7 +52,7 @@ Todos usam a senha fictícia `PulsePass123!`.
 |---|---|---|
 | `cliente1` | Cliente | Jornada de compra |
 | `cliente2` | Cliente | Outra sessão, conflito e isolamento |
-| `organizador` | Organizador | Identidade/papel; editor de eventos adiado |
+| `organizador` | Organizador | Criar eventos, configurar lotes e assentos e publicar |
 | `operador` | Operador | Identidade/papel; check-in adiado |
 | `admin` | Admin | Identidade/papel; gestão da plataforma adiada |
 

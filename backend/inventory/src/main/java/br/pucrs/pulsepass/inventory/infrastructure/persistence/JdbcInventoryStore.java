@@ -143,10 +143,10 @@ public class JdbcInventoryStore implements InventoryStore {
   }
 
   public Map<String, Object> catalogEvent(UUID event) {
-    event(event, false);
-    var result =
-        jdbc.queryForObject(
-            "select * from inventory_events where id=?", (r, n) -> eventMap(r), event);
+    var result = jdbc.query(
+            "select * from inventory_events where id=? and status='PUBLISHED'",
+            (r, n) -> eventMap(r), event).stream().findFirst()
+        .orElseThrow(() -> new ApiException(404, "Evento não encontrado"));
     // Expired occupations are logically available even before the worker releases their rows.
     var seats =
         jdbc.query(

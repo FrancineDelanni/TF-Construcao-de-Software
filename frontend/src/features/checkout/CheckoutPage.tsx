@@ -136,16 +136,23 @@ export function CheckoutPage({
             </>
           ) : !order ? (
             <>
-              <h2>Preparando seu pedido</h2>
+              <h2>Revise sua reserva</h2>
               <p>
-                A reserva já foi registrada. Estamos vinculando os seus assentos
-                ao pedido.
+                Seus assentos estão reservados. Continue para criar o pedido ou
+                cancele para liberar os assentos.
               </p>
               <button
                 disabled={busy || reservation?.status !== "ACTIVE"}
                 onClick={continueOrder}
               >
-                {busy ? "Preparando…" : "Consultar / continuar pedido"}
+                {busy ? "Aguarde…" : "Continuar para o pedido"}
+              </button>
+              <button
+                className="link danger"
+                disabled={busy || reservation?.status !== "ACTIVE"}
+                onClick={cancel}
+              >
+                Cancelar reserva
               </button>
             </>
           ) : order.status === "PAID" ? (
