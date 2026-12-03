@@ -15,9 +15,14 @@ export function WelcomePage() {
           <br />
           Seus eventos e ingressos, em um só lugar.
         </p>
-        <a className="button" href="/api/iam/login">
-          Entrar com segurança <span>↗</span>
-        </a>
+        <div className="welcome-actions">
+          <a className="button" href="/api/iam/login">
+            Entrar com segurança <span aria-hidden="true">↗</span>
+          </a>
+          <a className="button welcome-register" href="/api/iam/register">
+            Criar conta
+          </a>
+        </div>
         <small>Autenticação protegida pelo Keycloak</small>
         {new URLSearchParams(location.search).has("login") && (
           <p className="login-error" role="alert">

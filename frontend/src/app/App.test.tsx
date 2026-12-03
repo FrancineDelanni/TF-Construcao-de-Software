@@ -134,8 +134,46 @@ describe("real client journey controls", () => {
       name: /Entrar com segurança/,
     });
     expect(login.getAttribute("href")).toBe("/api/iam/login");
+    expect(screen.getByRole("link", { name: "Criar conta" }).getAttribute("href")).toBe(
+      "/api/iam/register",
+    );
     expect(screen.queryByRole("navigation")).toBeNull();
   });
+  it("allows an admin to manage accounts and verify the audit trail", async () => {
+    const account = {
+      subjectId: "client-id", username: "cliente2", email: "cliente2@example.invalid",
+      name: "Cliente Dois", enabled: true, roles: ["Cliente"], blocked: false,
+    };
+    const fetch = vi.fn(async (path: string, options?: RequestInit) => {
+      if (path === "/api/iam/session")
+        return Response.json({ ...session, user: { ...session.user, roles: ["Admin"] } });
+      if (path === "/api/iam/admin/organizers") return Response.json([]);
+      if (path.startsWith("/api/iam/admin/accounts?")) return Response.json([account]);
+      if (path === "/api/iam/admin/accounts/client-id/block" && options?.method === "POST")
+        return Response.json({ ...account, enabled: false, blocked: true, blockReason: "Teste administrativo" });
+      if (path.startsWith("/api/iam/admin/audit?"))
+        return Response.json({ items: [], hasMore: false });
+      if (path === "/api/iam/admin/audit/verification")
+        return Response.json({ valid: true, checked: 2 });
+      throw Error(`Unexpected request ${path}`);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Organizadores e contas" });
+    await user.click(screen.getByRole("button", { name: "Contas de usuário" }));
+    await user.click(await screen.findByRole("button", { name: "Bloquear" }));
+    await user.type(screen.getByLabelText("Motivo"), "Teste administrativo");
+    await user.click(screen.getByRole("button", { name: "Confirmar" }));
+    await screen.findByRole("button", { name: "Desbloquear" });
+    expect(fetch.mock.calls.find(([path]) => path.endsWith("/block"))?.[1]?.body).toBe(
+      JSON.stringify({ reason: "Teste administrativo" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Auditoria" }));
+    await user.click(screen.getByRole("button", { name: "Verificar integridade" }));
+    await screen.findByText("Trilha íntegra. 2 registros verificados.");
+  });
+
   it("shows event management for organizers without opening the customer catalog", async () => {
     const fetch = vi.fn(async (path: string) => {
       if (path === "/api/iam/session")

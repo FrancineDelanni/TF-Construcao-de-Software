@@ -19,6 +19,18 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+      - name: Preparar Maven Wrapper
+        working-directory: backend
+        env:
+          MVNW_VERBOSE: 'true'
+        run: |
+          for delay in 0 5 15; do
+            sleep "$delay"
+            if timeout 60s ./mvnw -B -ntp --version; then
+              exit 0
+            fi
+          done
+          exit 1
       - name: Qualidade, unidade, integração real, cobertura e build
         working-directory: backend
         run: ./mvnw -B -ntp verify
