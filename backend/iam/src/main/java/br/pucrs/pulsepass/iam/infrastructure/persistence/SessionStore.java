@@ -4,15 +4,24 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
 
 @Component
 public class SessionStore {
+  public static final int LOGIN_LIMIT = 30;
+  /** Longest session lifetime (24 h) plus margin; the per-user index never outlives its sessions. */
+  private static final Duration USER_INDEX_TTL = Duration.ofHours(24).plusMinutes(5);
+
   public record Login(String verifier, String nonce, String browserSecret, String returnTo) {}
 
-  public record User(String sub, String name, List<String> roles) {}
+  public record User(String sub, String name, List<String> roles, String username) {
+    public User(String sub, String name, List<String> roles) {
+      this(sub, name, roles, null);
+    }
+  }
 
   public record Session(
       String accessToken,
@@ -45,6 +54,11 @@ public class SessionStore {
       return;
     }
     put("iam:session:" + id, session, ttl);
+    if (session.user() != null && session.user().sub() != null) {
+      String index = userIndex(session.user().sub());
+      redis.opsForSet().add(index, id);
+      redis.expire(index, USER_INDEX_TTL);
+    }
   }
 
   public boolean replaceIfPresent(String id, Session session) {
@@ -75,6 +89,16 @@ public class SessionStore {
     if (id != null) redis.delete("iam:session:" + id);
   }
 
+  /** Ends every IAM session of a subject (account blocked by the Admin). */
+  public int deleteAllFor(String sub) {
+    String index = userIndex(sub);
+    Set<String> ids = redis.opsForSet().members(index);
+    if (ids != null && !ids.isEmpty())
+      redis.delete(ids.stream().map(id -> "iam:session:" + id).toList());
+    redis.delete(index);
+    return ids == null ? 0 : ids.size();
+  }
+
   public String tryLock(String id) {
     String lease = br.pucrs.pulsepass.iam.infrastructure.security.OidcSupport.random();
     return Boolean.TRUE.equals(
@@ -92,10 +116,27 @@ public class SessionStore {
   }
 
   public boolean permitLogin(String ip) {
+    return loginAttempts(ip) <= LOGIN_LIMIT;
+  }
+
+  /** Attempts in the current five-minute window, including this one. */
+  public long loginAttempts(String ip) {
     String key = "iam:login-rate:" + ip;
     Long count = redis.opsForValue().increment(key);
     if (count != null && count == 1) redis.expire(key, Duration.ofMinutes(5));
-    return count != null && count <= 30;
+    return count == null ? Long.MAX_VALUE : count;
+  }
+
+  /** Bounds audit records written for anonymous failures, so junk callbacks cannot flood it. */
+  public boolean auditBudget(String kind, String ip) {
+    String key = "iam:audit-budget:" + kind + ":" + ip;
+    Long count = redis.opsForValue().increment(key);
+    if (count != null && count == 1) redis.expire(key, Duration.ofMinutes(5));
+    return count != null && count <= LOGIN_LIMIT;
+  }
+
+  private static String userIndex(String sub) {
+    return "iam:user-sessions:" + sub;
   }
 
   private void put(String key, Object value, Duration ttl) {

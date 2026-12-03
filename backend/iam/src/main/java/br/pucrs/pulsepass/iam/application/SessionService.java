@@ -86,8 +86,9 @@ public class SessionService {
         realm != null && realm.get("roles") instanceof List<?> values
             ? values.stream().map(Object::toString).toList()
             : List.of();
+    String username = access.getClaimAsString("preferred_username");
     String name = access.getClaimAsString("name");
-    if (name == null) name = access.getClaimAsString("preferred_username");
+    if (name == null) name = username;
     Instant expires = access.getExpiresAt();
     if (expires == null || !expires.isAfter(Instant.now()))
       throw new IamException(401, "Token expirado.");
@@ -99,6 +100,6 @@ public class SessionService {
         expires,
         Instant.now().plusSeconds(lifetime),
         csrf,
-        new SessionStore.User(access.getSubject(), name, roles));
+        new SessionStore.User(access.getSubject(), name, roles, username));
   }
 }

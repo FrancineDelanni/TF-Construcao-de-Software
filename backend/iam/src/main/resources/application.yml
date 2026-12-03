@@ -1,5 +1,7 @@
 server:
   port: 8080
+  # Client address for rate limiting and audit comes from the Nginx X-Forwarded-For header.
+  forward-headers-strategy: native
   error:
     include-message: never
 spring:
@@ -10,6 +12,20 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       timeout: 3s
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/iam_db}
+    username: ${DB_USER:iam}
+    password: ${DB_PASSWORD:local-iam}
+  flyway:
+    locations: classpath:db/common,classpath:db/migration
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
 management:
   endpoints:
     web:
@@ -22,7 +38,7 @@ management:
         enabled: true
       group:
         readiness:
-          include: readinessState,redis
+          include: readinessState,redis,db
 app:
   public-url: ${APP_PUBLIC_URL:http://localhost:8080}
   keycloak-public-url: ${KEYCLOAK_PUBLIC_URL:http://localhost:8081}
@@ -30,3 +46,17 @@ app:
   client-id: ${OIDC_CLIENT_ID:pulsepass-web}
   client-secret: ${OIDC_CLIENT_SECRET:local-web-secret}
   session-encryption-key: ${SESSION_ENCRYPTION_KEY}
+pulsepass:
+  iam:
+    api-audience: ${JWT_AUDIENCE:pulsepass-api}
+    service-client-id: ${IAM_CLIENT_ID:iam-service}
+    service-client-secret: ${IAM_CLIENT_SECRET:local-iam-secret}
+    audit-signing-key: ${AUDIT_SIGNING_KEY}
+    keycloak-event-types: LOGIN,LOGIN_ERROR,LOGOUT,LOGOUT_ERROR,REFRESH_TOKEN,REFRESH_TOKEN_ERROR,REGISTER,REGISTER_ERROR
+    # Demonstration seed: registers the realm account "organizador" once, if it never had a registration.
+    bootstrap-organizers:
+      - username: organizador
+        display-name: Organizador Demo Produções
+        document: "11222333000181"
+        contact-email: organizador@pulsepass.invalid
+        phone: "+55 51 3000-0000"

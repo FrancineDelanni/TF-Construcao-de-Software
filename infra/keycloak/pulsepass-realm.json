@@ -2,7 +2,7 @@
   "realm": "pulsepass",
   "enabled": true,
   "displayName": "PulsePass • Demonstração",
-  "registrationAllowed": false,
+  "registrationAllowed": true,
   "resetPasswordAllowed": false,
   "rememberMe": false,
   "accessTokenLifespan": 300,
@@ -29,6 +29,18 @@
       }
     ]
   },
+    "groups": [
+    {
+      "name": "clientes",
+      "path": "/clientes",
+      "realmRoles": [
+        "Cliente"
+      ]
+    }
+  ],
+  "defaultGroups": [
+    "/clientes"
+  ],
   "clients": [
     {
       "clientId": "pulsepass-web",
@@ -91,6 +103,20 @@
           }
         }
       ],
+      "defaultClientScopes": [
+        "basic",
+        "roles",
+        "service_account"
+      ]
+    },
+    {
+      "clientId": "iam-service",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "local-iam-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
       "defaultClientScopes": [
         "basic",
         "roles",
@@ -196,6 +222,20 @@
       "realmRoles": [
         "ServiceOrders"
       ]
+    },
+    {
+      "username": "service-account-iam-service",
+      "enabled": true,
+      "serviceAccountClientId": "iam-service",
+      "clientRoles": {
+        "realm-management": [
+          "view-users",
+          "query-users",
+          "manage-users",
+          "view-realm",
+          "view-events"
+        ]
+      }
     }
   ],
   "eventsEnabled": true,
@@ -206,7 +246,9 @@
     "LOGOUT",
     "LOGOUT_ERROR",
     "REFRESH_TOKEN",
-    "REFRESH_TOKEN_ERROR"
+    "REFRESH_TOKEN_ERROR",
+    "REGISTER",
+    "REGISTER_ERROR"
   ],
   "bruteForceProtected": true,
   "failureFactor": 10

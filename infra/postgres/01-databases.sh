@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-for service in inventory orders delivery gateway keycloak; do
+for service in inventory orders delivery gateway iam keycloak; do
   variable="${service^^}_DB_PASSWORD"
   psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres \
     -v db_user="$service" -v db_name="${service}_db" -v db_password="${!variable}" <<'SQL'

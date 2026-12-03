@@ -1,0 +1,131 @@
+diff --git a/.env.example b/.env.example
+index 7129529..15a13e7 100644
+--- a/.env.example
++++ b/.env.example
+@@ -5,10 +5,13 @@ INVENTORY_DB_PASSWORD=local-inventory
+ ORDERS_DB_PASSWORD=local-orders
+ DELIVERY_DB_PASSWORD=local-delivery
+ GATEWAY_DB_PASSWORD=local-gateway
++IAM_DB_PASSWORD=local-iam
+ KEYCLOAK_DB_PASSWORD=local-keycloak
+ KEYCLOAK_ADMIN=admin
+ KEYCLOAK_ADMIN_PASSWORD=local-keycloak-admin
+ OIDC_CLIENT_SECRET=local-web-secret
+ ORDERS_CLIENT_SECRET=local-orders-secret
++IAM_CLIENT_SECRET=local-iam-secret
+ GATEWAY_KEY=local-gateway-secret
+ SESSION_ENCRYPTION_KEY=bG9jYWwtZGVtby1rZXktMzJieXRlcy0wMTIzNDU2Nzg=
++AUDIT_SIGNING_KEY=bG9jYWwtYXVkaXQta2V5LTMyYnl0ZXMtMDEyMzQ1Njc=
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 76896c8..8c34b0b 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -23,6 +23,7 @@ services:
+       ORDERS_DB_PASSWORD: ${ORDERS_DB_PASSWORD:-local-orders}
+       DELIVERY_DB_PASSWORD: ${DELIVERY_DB_PASSWORD:-local-delivery}
+       GATEWAY_DB_PASSWORD: ${GATEWAY_DB_PASSWORD:-local-gateway}
++      IAM_DB_PASSWORD: ${IAM_DB_PASSWORD:-local-iam}
+       KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-local-keycloak}
+     volumes:
+       - postgres-data:/var/lib/postgresql/data
+@@ -184,10 +185,19 @@ services:
+       REDIS_HOST: redis
+       REDIS_PORT: 6379
+       SESSION_ENCRYPTION_KEY: ${SESSION_ENCRYPTION_KEY:-bG9jYWwtZGVtby1rZXktMzJieXRlcy0wMTIzNDU2Nzg=}
++      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
++      DB_URL: jdbc:postgresql://postgres:5432/iam_db
++      DB_USER: iam
++      DB_PASSWORD: ${IAM_DB_PASSWORD:-local-iam}
++      IAM_CLIENT_ID: iam-service
++      IAM_CLIENT_SECRET: ${IAM_CLIENT_SECRET:-local-iam-secret}
++      AUDIT_SIGNING_KEY: ${AUDIT_SIGNING_KEY:-bG9jYWwtYXVkaXQta2V5LTMyYnl0ZXMtMDEyMzQ1Njc=}
+     ports: ["127.0.0.1:8086:8080"]
+     depends_on:
++      postgres: {condition: service_healthy}
+       redis: {condition: service_healthy}
+       keycloak: {condition: service_healthy}
++      kafka-init: {condition: service_completed_successfully}
+   frontend:
+     build: {context: ./frontend}
+     ports: ["127.0.0.1:8080:8080"]
+diff --git a/infra/kafka/init-topics.sh b/infra/kafka/init-topics.sh
+index cf86e62..da4f4ed 100755
+--- a/infra/kafka/init-topics.sh
++++ b/infra/kafka/init-topics.sh
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env bash
+ set -euo pipefail
+-for topic in pulsepass.inventory.commands.v1 pulsepass.inventory.reservations.v1 pulsepass.orders.events.v1 pulsepass.delivery.events.v1; do
++for topic in pulsepass.inventory.commands.v1 pulsepass.inventory.reservations.v1 pulsepass.orders.events.v1 pulsepass.delivery.events.v1 pulsepass.iam.events.v1; do
+  /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$topic" --partitions 3 --replication-factor 1 --config retention.ms=604800000
+ done
+ for group in inventory-commands-v1 orders-reservations-v1 delivery-ticket-issuer-v1; do
+diff --git a/infra/keycloak/pulsepass-realm.json b/infra/keycloak/pulsepass-realm.json
+index ccd235e..822eecb 100644
+--- a/infra/keycloak/pulsepass-realm.json
++++ b/infra/keycloak/pulsepass-realm.json
+@@ -96,6 +96,20 @@
+         "roles",
+         "service_account"
+       ]
++    },
++    {
++      "clientId": "iam-service",
++      "enabled": true,
++      "publicClient": false,
++      "secret": "local-iam-secret",
++      "standardFlowEnabled": false,
++      "directAccessGrantsEnabled": false,
++      "serviceAccountsEnabled": true,
++      "defaultClientScopes": [
++        "basic",
++        "roles",
++        "service_account"
++      ]
+     }
+   ],
+   "users": [
+@@ -196,6 +210,20 @@
+       "realmRoles": [
+         "ServiceOrders"
+       ]
++    },
++    {
++      "username": "service-account-iam-service",
++      "enabled": true,
++      "serviceAccountClientId": "iam-service",
++      "clientRoles": {
++        "realm-management": [
++          "view-users",
++          "query-users",
++          "manage-users",
++          "view-realm",
++          "view-events"
++        ]
++      }
+     }
+   ],
+   "eventsEnabled": true,
+@@ -206,7 +234,9 @@
+     "LOGOUT",
+     "LOGOUT_ERROR",
+     "REFRESH_TOKEN",
+-    "REFRESH_TOKEN_ERROR"
++    "REFRESH_TOKEN_ERROR",
++    "REGISTER",
++    "REGISTER_ERROR"
+   ],
+   "bruteForceProtected": true,
+   "failureFactor": 10
+diff --git a/infra/postgres/01-databases.sh b/infra/postgres/01-databases.sh
+index e085062..413ef23 100755
+--- a/infra/postgres/01-databases.sh
++++ b/infra/postgres/01-databases.sh
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env bash
+ set -euo pipefail
+-for service in inventory orders delivery gateway keycloak; do
++for service in inventory orders delivery gateway iam keycloak; do
+   variable="${service^^}_DB_PASSWORD"
+   psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres \
+     -v db_user="$service" -v db_name="${service}_db" -v db_password="${!variable}" <<'SQL'
