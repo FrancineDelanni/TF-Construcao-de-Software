@@ -747,6 +747,43 @@ main {
   background: #e4efe4;
   color: #174a36;
 }
+.admin-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 0 16px;
+}
+.admin-filter {
+  display: block;
+  margin: 16px 0;
+}
+.admin-filter select,
+.admin textarea {
+  font: inherit;
+  border: 1px solid #d0d9d6;
+  border-radius: 7px;
+  padding: 8px 12px;
+  background: #fff;
+  color: inherit;
+}
+.admin textarea {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  resize: vertical;
+}
+.admin-change {
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px solid #d0d9d6;
+  border-radius: 8px;
+}
+.admin-account-options {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+}
 .organizer-modal {
   width: min(460px, calc(100% - 32px));
   padding: 26px;
@@ -1016,6 +1053,16 @@ button.organizer-confirm-delete {
 }
 .button > span {
   font-size: 20px;
+}
+.welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.button.welcome-register {
+  justify-content: center;
+  background: #fff;
+  border: 1px solid #d0d9d6;
 }
 .welcome > div > small {
   display: block;
