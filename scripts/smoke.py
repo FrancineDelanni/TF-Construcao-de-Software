@@ -37,7 +37,7 @@ class LoopbackCookiePolicy(http.cookiejar.DefaultCookiePolicy):
         return super().return_ok_secure(cookie, request)
 
 class Client:
-    def __init__(self, username):
+    def __init__(self, username, role='Cliente'):
         self.http = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar(policy=LoopbackCookiePolicy())))
         self.token = None; self.csrf = None
         page = self.http.open(BASE + '/api/iam/login').read().decode()
@@ -48,7 +48,7 @@ class Client:
         self.http.open(request).read()
         session = self.call('/api/iam/session')
         assert session.get('authenticated'), 'Sessão OIDC não estabelecida'
-        assert session['user'].get('sub') and 'Cliente' in session['user']['roles'], 'Claims de identidade/papel ausentes'
+        assert session['user'].get('sub') and role in session['user']['roles'], 'Claims de identidade/papel ausentes'
         self.token = session['accessToken']; self.csrf = session['csrfToken']
     def call(self, path, body=None, key=None, expected=200, binary=False):
         headers = {'Origin': BASE}
@@ -92,6 +92,33 @@ def checkout(client, event_id, seat, outcome):
     client.call(f"/api/orders/{order['id']}/payments", {'outcome': 'DECLINE' if outcome != 'DECLINE' else 'APPROVE'}, key, 409)
     return order
 
+def create_test_event(customer):
+    organizer = Client('organizador', 'Organizador')
+    events_path = '/api/inventory/organizer/events'
+    event = organizer.call(events_path, {
+        'name': f'Smoke Inventário {uuid.uuid4().hex[:8]}',
+        'startsAt': '2027-12-15T20:00:00Z',
+        'venue': 'Arena de Demonstração',
+    }, expected=201)
+    event_id = event['id']
+    public_path = f'/api/inventory/events/{event_id}'
+    customer.call(public_path, expected=404)
+    organizer.call(f'{events_path}/{event_id}/publish', {}, expected=409)
+    lot = {
+        'name': 'Plateia',
+        'priceCents': 10000,
+        'rows': [{'sector': 'Plateia', 'row': 'A', 'firstSeat': 1, 'lastSeat': 5}],
+    }
+    organizer.call(f'{events_path}/{event_id}/lots', lot, expected=201)
+    organizer.call(f'{events_path}/{event_id}/lots', lot, expected=409)
+    organizer.call(f'{events_path}/{event_id}/publish', {})
+    seats = customer.call(public_path)['seats']
+    assert len(seats) == 5
+    assert all(s['priceCents'] == 10000 and s['status'] == 'AVAILABLE' for s in seats)
+    print('PASS: criação de evento, lote e mapa; publicação e rejeição de assento duplicado')
+    return event_id, [s['id'] for s in seats]
+
+
 def main():
     first, second = Client('cliente1'), Client('cliente2')
     valid_token = first.token
@@ -100,10 +127,17 @@ def main():
     first.token = '.'.join(parts)
     first.call('/api/inventory/events', expected=401)
     first.token = valid_token
-    events = first.call('/api/inventory/events'); assert events
-    event_id = events[0]['id']
-    seats = [s['id'] for s in first.call('/api/inventory/events/' + event_id)['seats'] if s['status'] == 'AVAILABLE']
-    assert len(seats) >= 5, 'Smoke precisa de cinco assentos livres; não faz reset automático'
+    event_id, seats = create_test_event(first)
+    assert any(event['id'] == event_id for event in first.call('/api/inventory/events'))
+    path = f'/api/inventory/events/{event_id}/reservations'
+    held = first.call(path, {'seatIds': [seats[4]]}, str(uuid.uuid4()), 201)
+    cancel_path = f"/api/inventory/reservations/{held['reservationId']}/cancel"
+    second.call(cancel_path, {}, expected=404)
+    assert first.call(cancel_path, {})['status'] == 'CANCELLED'
+    held_again = second.call(path, {'seatIds': [seats[4]]}, str(uuid.uuid4()), 201)
+    assert first.call(cancel_path, {})['status'] == 'CANCELLED'
+    assert second.call(f"/api/inventory/reservations/{held_again['reservationId']}")['status'] == 'ACTIVE'
+    print('PASS: cancelamento sem pedido libera assento e repetição preserva a nova reserva')
     approved = checkout(first, event_id, seats[0], 'APPROVE')
     approved = wait_for(lambda: first.call('/api/orders/' + approved['id']), lambda o: o['status'] == 'PAID')
     second.call('/api/orders/' + approved['id'], expected=404)
@@ -120,7 +154,6 @@ def main():
     timeout = checkout(first, event_id, seats[2], 'TIMEOUT')
     wait_for(lambda: first.call('/api/orders/' + timeout['id']), lambda o: o['status'] == 'PAID')
     print('PASS: timeout e reconciliação da mesma tentativa')
-    path = f'/api/inventory/events/{event_id}/reservations'
     def compete(client):
         try:
             return client.call(path, {'seatIds': [seats[3]]}, str(uuid.uuid4()), 201)

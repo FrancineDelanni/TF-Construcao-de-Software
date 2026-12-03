@@ -6,6 +6,7 @@ import br.pucrs.pulsepass.common.messaging.EventMessage;
 import br.pucrs.pulsepass.common.web.ApiException;
 import br.pucrs.pulsepass.inventory.application.InventoryCommands;
 import br.pucrs.pulsepass.inventory.application.InventoryService;
+import br.pucrs.pulsepass.inventory.application.OrganizerEventService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.*;
@@ -47,6 +48,7 @@ class InventoryIT {
   }
 
   @Autowired InventoryService inventory;
+  @Autowired OrganizerEventService organizer;
   @Autowired InventoryCommands commands;
   @Autowired JdbcTemplate jdbc;
   @Autowired org.springframework.test.web.servlet.MockMvc mvc;
@@ -64,12 +66,113 @@ class InventoryIT {
     jdbc.update("update inventory_seats set reservation_id=null,status='AVAILABLE'");
     jdbc.update("delete from inventory_reservation_items");
     jdbc.update("delete from inventory_reservations");
-    event = jdbc.queryForObject("select id from inventory_events order by id limit 1", UUID.class);
+    event = jdbc.queryForObject(
+        "select id from inventory_events where organizer_id is null order by id limit 1", UUID.class);
     seats =
         jdbc.queryForList(
             "select id from inventory_seats where event_id=? order by id limit 3",
             UUID.class,
             event);
+  }
+
+  @Test
+  void organizerCanUnpublishAndRemoveOnlyUnreservedRowsOrSectors() {
+    UUID id = (UUID) organizer.createDraft(owner, "Mapa", Instant.now(), "Arena").get("id");
+    organizer.createLot(owner, id, "Lote", 100L, List.of(
+        new OrganizerEventService.SeatRow("Plateia", "A", 1, 1),
+        new OrganizerEventService.SeatRow("Plateia", "B", 1, 2),
+        new OrganizerEventService.SeatRow("Balcão", "A", 1, 1)));
+    organizer.publish(owner, id);
+    UUID seatId = jdbc.queryForObject(
+        "select id from inventory_seats where event_id=? and sector='Plateia' and seat_row='A'",
+        UUID.class, id);
+    var reservation = inventory.reserve(id, owner, "unpublish", List.of(seatId));
+    assertEquals(409, assertThrows(ApiException.class, () -> organizer.unpublish(owner, id)).status());
+    assertEquals(409, assertThrows(ApiException.class, () ->
+        organizer.removeSeats(owner, id, "Balcão", null)).status());
+    inventory.cancelUnbound(reservation.reservationId(), owner);
+    assertEquals("DRAFT", organizer.unpublish(owner, id).get("status"));
+    assertEquals(404, assertThrows(ApiException.class, () -> inventory.catalogEvent(id)).status());
+    assertEquals(409, assertThrows(ApiException.class, () ->
+        organizer.removeSeats(owner, id, "Plateia", null)).status());
+    assertEquals(2, organizer.removeSeats(owner, id, "Plateia", "B").get("removed"));
+    assertEquals(1, organizer.removeSeats(owner, id, "Balcão", null).get("removed"));
+    assertEquals(1, organizer.map(owner, id).size());
+    assertEquals("PUBLISHED", organizer.publish(owner, id).get("status"));
+  }
+
+  @Test
+  void organizerDeletesOwnEventAndPreservesReservationHistory() {
+    UUID id = (UUID) organizer.createDraft(owner, "Excluir", Instant.now(), "Arena").get("id");
+    var row = new OrganizerEventService.SeatRow("Plateia", "A", 1, 1);
+    organizer.createLot(owner, id, "Lote", 100L, List.of(row));
+    assertEquals(404, assertThrows(ApiException.class, () -> organizer.delete("outro", id)).status());
+    organizer.publish(owner, id);
+    UUID seatId = jdbc.queryForObject("select id from inventory_seats where event_id=?", UUID.class, id);
+    var reservation = inventory.reserve(id, owner, "deletion", List.of(seatId));
+    inventory.cancelUnbound(reservation.reservationId(), owner);
+    assertEquals(409, assertThrows(ApiException.class, () -> organizer.delete(owner, id)).status());
+    assertEquals(1, organizer.map(owner, id).size());
+
+    UUID emptyId = (UUID) organizer.createDraft(owner, "Sem reservas", Instant.now(), "Arena").get("id");
+    organizer.createLot(owner, emptyId, "Lote", 100L, List.of(row));
+    organizer.publish(owner, emptyId);
+    assertEquals(emptyId, organizer.delete(owner, emptyId).get("id"));
+    assertEquals(404, assertThrows(ApiException.class, () -> inventory.catalogEvent(emptyId)).status());
+    assertEquals(0, jdbc.queryForObject(
+        "select count(*) from inventory_lots where event_id=?", Integer.class, emptyId));
+  }
+
+  @Test
+  void organizerPublishesOnlyOwnConfiguredEventAndDuplicateSeatRollsBackLot() {
+    var draft = organizer.createDraft(owner, "Evento novo", Instant.now().plusSeconds(3600), "Arena");
+    UUID draftId = (UUID) draft.get("id");
+    assertEquals(404, assertThrows(ApiException.class, () -> organizer.map("outro", draftId)).status());
+    assertEquals(404, assertThrows(ApiException.class, () ->
+        organizer.editDraft("outro", draftId, "Outro", Instant.now(), "Arena")).status());
+    var updated = organizer.editDraft(owner, draftId, "Nome atualizado", Instant.now(), "Arena");
+    assertEquals("Nome atualizado", updated.get("name"));
+    var row = new OrganizerEventService.SeatRow("Plateia", "A", 1, 2);
+    assertEquals(404, assertThrows(ApiException.class, () -> inventory.catalogEvent(draftId)).status());
+    assertEquals(409, assertThrows(ApiException.class, () -> organizer.publish(owner, draftId)).status());
+    assertEquals(404, assertThrows(ApiException.class,
+        () -> organizer.createLot("outro", draftId, "Lote", 100L, List.of(row))).status());
+    organizer.createLot(owner, draftId, "Lote A", 100L, List.of(row));
+    assertEquals(409, assertThrows(ApiException.class,
+        () -> organizer.createLot(owner, draftId, "Duplicado", 200L, List.of(row))).status());
+    organizer.createLot(owner, draftId, "Lote B", 200L,
+        List.of(new OrganizerEventService.SeatRow("Balcão", "B", 1, 1)));
+    assertEquals(2, jdbc.queryForObject(
+        "select count(*) from inventory_lots where event_id=?", Integer.class, draftId));
+    assertEquals(3L, organizer.listMine(owner).getFirst().get("seatCount"));
+    assertEquals(3, organizer.map(owner, draftId).size());
+    assertEquals(404, assertThrows(ApiException.class, () -> organizer.publish("outro", draftId)).status());
+    assertEquals("PUBLISHED", organizer.publish(owner, draftId).get("status"));
+    assertEquals(409, assertThrows(ApiException.class, () ->
+        organizer.editDraft(owner, draftId, "Outro", Instant.now(), "Arena")).status());
+    assertEquals("PUBLISHED", organizer.publish(owner, draftId).get("status"));
+    assertEquals(3, ((List<?>) inventory.catalogEvent(draftId).get("seats")).size());
+    assertEquals(409, assertThrows(ApiException.class,
+        () -> organizer.createLot(owner, draftId, "Novo lote", 100L, List.of(row))).status());
+  }
+
+  @Test
+  void unboundCancellationReleasesSeatsOnceAndChecksOwnerAndOrder() {
+    var seat = seats.getFirst();
+    var first = inventory.reserve(event, owner, "release", List.of(seat));
+    assertEquals(404, assertThrows(ApiException.class,
+        () -> inventory.cancelUnbound(first.reservationId(), "outro")).status());
+    assertEquals("CANCELLED", inventory.cancelUnbound(first.reservationId(), owner).status());
+    var second = inventory.reserve(event, owner, "reserve-again", List.of(seat));
+    assertEquals("CANCELLED", inventory.cancelUnbound(first.reservationId(), owner).status());
+    inventory.bind(second.reservationId(), UUID.randomUUID(), owner);
+    assertEquals(409, assertThrows(ApiException.class,
+        () -> inventory.cancelUnbound(second.reservationId(), owner)).status());
+    assertEquals(second.reservationId(), jdbc.queryForObject(
+        "select reservation_id from inventory_seats where id=?", UUID.class, seat));
+    assertEquals(1, jdbc.queryForObject(
+        "select count(*) from outbox where payload::jsonb->>'eventType'='reservation.cancelled'",
+        Integer.class));
   }
 
   @Test

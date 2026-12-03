@@ -157,6 +157,22 @@ public class InventoryService {
     return snapshot;
   }
 
+  public ReservationSnapshot cancelUnbound(UUID id, String customer) {
+    return retry(
+        () -> {
+          var reservation = lock(id);
+          if (!reservation.customerId().equals(customer))
+            throw new ApiException(404, "Reserva não encontrada");
+          if (reservation.orderId() != null)
+            throw new ApiException(409, "Cancele a reserva pelo pedido vinculado");
+          transition(
+              reservation,
+              ReservationPolicy.cancel(reservation.status(), reservation.expiresAt(), store.now()),
+              null);
+          return store.snapshot(id);
+        });
+  }
+
   public void expire(UUID id) {
     retry(
         () -> {

@@ -8,6 +8,7 @@ import { EventsPage } from "../features/events/EventsPage";
 import { SeatsPage } from "../features/events/SeatsPage";
 import { OrdersPage } from "../features/orders/OrdersPage";
 import { TicketsPage } from "../features/tickets/TicketsPage";
+import { OrganizerPage } from "../features/organizer/OrganizerPage";
 import "./styles.css";
 export default function App() {
   const auth = useSession();
@@ -51,6 +52,8 @@ export default function App() {
         </div>
       ) : !auth.session.authenticated ? (
         <WelcomePage />
+      ) : auth.session.user.roles.includes("Organizador") && !flow.isCustomer ? (
+        <OrganizerPage key={auth.session.user.sub} />
       ) : !flow.isCustomer ? (
         <RoleNotice session={auth.session} />
       ) : (
